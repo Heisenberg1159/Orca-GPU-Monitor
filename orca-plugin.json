@@ -2,28 +2,35 @@
   "manifestVersion": 2,
   "id": "gpu-monitor",
   "name": "GPU Monitor",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "license": "MIT",
   "publisher": "heisenberg1159",
   "description": "Monitor NVIDIA GPUs and your compute processes locally or over SSH.",
-  "engines": { "orca": ">=1.4.246" },
+  "engines": {
+    "orca": ">=1.4.259"
+  },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "worker.mjs",
   "contributes": {
     "panels": [
-      { "id": "gpu-monitor", "title": "GPU Monitor", "icon": "activity", "entry": "index.html", "ui": "html" }
-    ],
-    "settings": [
       {
-        "key": "hostAliases",
-        "title": "SSH aliases",
-        "description": "Optional overrides, one per line. Example: ssh:target-id=fdu2",
-        "type": "string",
-        "multiline": true,
-        "default": ""
+        "id": "gpu-monitor",
+        "title": "GPU Monitor",
+        "icon": "activity",
+        "entry": "index.html",
+        "ui": "html"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
       }
     ]
   },
-  "capabilities": [{ "kind": "settings:own" }, { "kind": "workspace:read" }]
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    }
+  ]
 }

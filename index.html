@@ -7,14 +7,15 @@
 :root{color-scheme:light dark;--dim:var(--orca-muted-foreground);--line:var(--orca-border);--warn:light-dark(#946900,#c5ac00);--hot:light-dark(#b52319,#ef8378)}
 :root.dark{color-scheme:dark}
 :root.light{color-scheme:light}
+[hidden]{display:none!important}
 *{box-sizing:border-box}
 body{margin:4px 12px;background:var(--orca-background);color:var(--orca-foreground);font:13px/22px var(--orca-font-sans,system-ui),sans-serif;font-variant-numeric:tabular-nums}
 header,nav,.meter{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header{justify-content:space-between}
 header{row-gap:0}
-#meta,#summary,.idx,.sub,#empty{color:var(--dim)}
+#meta,#summary,.idx,.sub{color:var(--dim)}
 .row:hover{background:var(--orca-accent)}
-nav{gap:4px}
+nav{gap:12px}
 .row{display:grid;grid-template-columns:2ch 1fr 1.8fr 1fr 1.4fr 5ch 5ch;gap:16px;align-items:center}
 .head{font-weight:600;border-bottom:1px solid var(--line)}
 .temp,.procs{text-align:right}
@@ -55,81 +56,98 @@ td:last-child,th:last-child{text-align:right}
 <div id="grid"></div>
 <div id="panel" hidden>
 <div style="overflow:auto"><table><thead><tr><th>GPU</th><th>PID</th><th>Process</th><th>Memory</th><th>Elapsed</th></tr></thead><tbody></tbody></table></div>
-<div id="empty" class="muted"></div></div>
+</div>
 <script>
 const $=id=>document.getElementById(id)
 let data
 const fmt=(n,u='',digits=0)=>n==null?'—':n.toFixed(digits)+u
 const gib=n=>fmt(n==null?null:n/1024,' GiB',1)
 function level(value,warn,hot){
-  return value>=hot?'hot':value>=warn?'warn':''
+  return value>hot?'hot':value>warn?'warn':''
 }
-function meter(label,n,value,sub='',cls=''){
-  const width=Math.max(0,Math.min(100,n||0))
+function meter(label){
+
   return `<div class="meter ${label}"><span class="label">${label}</span>
-    <div class="track"><i class="${cls}" style="width:${width}%"></i></div>
-    <span class="value">${value}<span class="sub">${sub}</span></span></div>`
+    <div class="track"><i style="width:0"></i></div>
+    <span class="value"><span class="sub"></span></span></div>`
+}
+function set(el,text){
+  if(el.textContent!==String(text))el.textContent=text
+}
+function trimRows(parent,length){
+  while(parent.childElementCount>length)parent.lastElementChild.remove()
 }
 function updateRow(row,g){
+  if(!row.children.length){
+    row.className='row'
+    row.innerHTML='<span class="idx"><b></b><span class="name"></span></span>'+
+      ['GPU','mem','BW','power'].map(label=>meter(label)).join('')+
+      '<span class="temp"></span><span class="procs"></span>'
+  }
   const mem=g.total?100*g.used/g.total:0
   const power=g.limit?100*g.power/g.limit:0
-  const count=data.processes.filter(p=>p.gpu===g.id).length
-  row.className='row'
-  row.title=g.name+' · Fan '+fmt(g.fan,'%')
-  row.innerHTML=`<span class="idx">${Number(g.id)}<span class="name"></span></span>`+
-    meter('GPU',g.util,fmt(g.util,'%'))+
-    meter('mem',mem,gib(g.used).replace(' GiB',''),' / '+gib(g.total),level(mem,85,95))+
-    meter('BW',g.bw,fmt(g.bw,'%'))+
-    meter('power',power,fmt(g.power),' / '+fmt(g.limit,' W'))+
-    `<span class="temp ${level(g.temp,75,85)}">${fmt(g.temp,'°C')}</span>
-    <span class="procs">${data.warning?'—':count||''}</span>`
-  row.querySelector('.name').textContent=g.name
-}
-function processes(){
-  if(!data)return
-  const rows=data.processes
-  document.querySelector('tbody').replaceChildren(...rows.map(p=>{
-    const row=document.createElement('tr')
-    for(const v of [p.gpu,p.pid,p.name,fmt(p.mem,' MiB'),p.elapsed])row.insertCell().textContent=v
-    return row
-  }))
-  $('empty').textContent=data.warning
-  $('panel').hidden=!rows.length&&!data.warning
+  set(row.querySelector('b'),g.id)
+  set(row.querySelector('.name'),g.name)
+  const values=[
+    [g.util,fmt(g.util,'%')],
+    [mem,gib(g.used).replace(' GiB',''),' / '+gib(g.total),level(mem,85,95)],
+    [g.bw,fmt(g.bw,'%')],
+    [power,fmt(g.power,g.limit==null?' W':''),g.limit==null?'':' / '+fmt(g.limit,' W')]
+  ]
+  row.querySelectorAll('.meter').forEach((cell,i)=>{
+    const [percent,value,sub='',cls='']=values[i]
+    const bar=cell.querySelector('i'),label=cell.querySelector('.value')
+    bar.style.width=Math.min(100,Math.max(0,percent||0))+'%'
+    bar.className=cls
+    if(label.firstChild.nodeType!==3)label.prepend(document.createTextNode(''))
+    if(label.firstChild.data!==value)label.firstChild.data=value
+    set(label.lastChild,sub)
+  })
+  const temp=row.querySelector('.temp')
+  temp.className='temp '+level(g.temp,75,85)
+  set(temp,fmt(g.temp,'°C'))
+  set(row.querySelector('.procs'),data.warning?'—':data.processes.filter(p=>p.gpu===g.id).length||'')
 }
 function render(){
-  const cards=data.gpus
-  $('meta').textContent=data.time.slice(0,19)+' · '+data.host
-  $('meta').title=data.host+' · '+data.time
+  const cards=data.gpus,grid=$('grid'),body=document.querySelector('tbody')
+  const time=new Date(data.time)
+  set($('meta'),time.toLocaleDateString('sv-SE')+' '+time.toTimeString().slice(0,8))
   const models=new Map()
   for(const g of cards)models.set(g.name,(models.get(g.name)||0)+1)
-  $('model').textContent=Array.from(models,([name,n])=>n+' × '+name).join(' · ')
+  set($('model'),Array.from(models,([name,n])=>n+' × '+name).join(' · '))
   const sum=k=>cards.every(g=>g[k]!=null)?cards.reduce((a,g)=>a+g[k],0):null
-  $('summary').textContent=cards.length?gib(sum('used')).replace(' GiB','')+' / '+gib(sum('total'))+' · '+fmt(sum('power'),' W'):'No GPUs detected'
-  $('grid').replaceChildren(...cards.map(g=>{
-    const row=document.createElement('div')
-    updateRow(row,g)
-    return row
-  }))
-  processes()
+  set($('summary'),gib(sum('used')).replace(' GiB','')+' / '+gib(sum('total'))+' · '+fmt(sum('power'),' W'))
+  trimRows(grid,cards.length)
+  cards.forEach((g,i)=>updateRow(grid.children[i]||grid.appendChild(document.createElement('div')),g))
+  trimRows(body,data.processes.length)
+  data.processes.forEach((p,i)=>{
+    const row=body.rows[i]||body.insertRow()
+    const fields=[p.gpu,p.pid,p.name,fmt(p.mem,' MiB'),p.elapsed]
+    fields.forEach((v,j)=>set(row.cells[j]||row.insertCell(),v))
+  })
+  $('panel').hidden=!data.processes.length
+  document.querySelector('.head').hidden=false
 }
+
 function showError(message){
+  document.querySelector(".head").hidden=true
   for(const id of ['grid','meta','model','summary'])$(id).replaceChildren()
   $('panel').hidden=true
   $('status').textContent=message
   $('status').style.color='var(--orca-destructive)'
 }
-let generation=0, timer, focused
+let generation=0, timer
 async function poll(version){
   const start=performance.now()
   try{
     const result=await orca.plugin.request('gpu.snapshot',{}, {timeoutMs:24000})
     if(version!==generation)return
-    if(result.error){
-      showError(result.error)
+    if(result.changed || result.error){
+      showError(result.error || "")
       return
     }
     data=result
-    render()
+    try { render() } catch(e) { console.error('GPU render failed',e.name); showError('Unable to draw GPU data.'); return }
     $('status').textContent=''
     $('status').style.color=''
   }catch{
@@ -146,12 +164,7 @@ function refreshWorkspace(){
   $('status').style.color=''
   poll(++generation)
 }
-orca.on('workspace.changed',({context})=>{
-  const id=context?.workspaceId??null
-  if(focused===id)return
-  focused=id
-  refreshWorkspace()
-})
+orca.on('workspace.changed',refreshWorkspace)
 refreshWorkspace()
 </script>
 </html>
