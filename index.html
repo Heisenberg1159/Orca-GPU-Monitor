@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GPU Monitor · Orca</title>
+<style>
+:root{color-scheme:light dark;--dim:var(--orca-muted-foreground);--line:var(--orca-border);--warn:light-dark(#946900,#c5ac00);--hot:light-dark(#b52319,#ef8378)}
+:root.dark{color-scheme:dark}
+:root.light{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:4px 12px;background:var(--orca-background);color:var(--orca-foreground);font:13px/22px var(--orca-font-sans,system-ui),sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.meter{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}
+header{row-gap:0}
+#meta,#summary,.idx,.sub,#empty{color:var(--dim)}
+.row:hover{background:var(--orca-accent)}
+nav{gap:4px}
+.row{display:grid;grid-template-columns:2ch 1fr 1.8fr 1fr 1.4fr 5ch 5ch;gap:16px;align-items:center}
+.head{font-weight:600;border-bottom:1px solid var(--line)}
+.temp,.procs{text-align:right}
+.meter{gap:6px;flex-wrap:nowrap;white-space:nowrap}
+.track{height:4px;flex:1;background:color-mix(in srgb,currentColor 18%,transparent)}
+i{display:block;height:100%;background:color-mix(in srgb,currentColor 65%,transparent);transition:width .25s}
+.warn{color:var(--warn)}
+.hot{color:var(--hot)}
+i.warn,i.hot{background:currentColor}
+.value{text-align:right;min-width:4ch}
+.mem .value{min-width:13ch}
+.power .value{min-width:10ch}
+.label,.name{display:none}
+#panel{margin-top:8px;border-top:1px solid var(--line);overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
+th,td{padding:0 10px 0 0}
+th{border-bottom:1px solid var(--line)}
+td:last-child,th:last-child{text-align:right}
+@media(max-width:820px){
+.row{grid-template-columns:minmax(0,1fr) auto;gap:0 14px;padding:3px 0;border-bottom:1px solid var(--line)}
+.head{display:none}
+.idx{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;grid-column:1;grid-row:1}
+.idx:before{content:"GPU "}
+.name{display:inline;margin-left:8px}
+.temp,.procs{grid-row:1;grid-column:2}
+.temp{margin-right:72px}
+.procs:not(:empty):after{content:" procs"}
+.label{display:inline;color:var(--dim);width:3em}
+.meter{grid-column:1/-1}
+}
+</style>
+<header>
+<nav><span id="meta"></span><span id="status">Connecting…</span></nav>
+<nav><span id="model"></span><span id="summary"></span>
+</nav>
+</header>
+<div class="row head"><span>#</span><span>GPU</span><span>Memory</span><span title="Memory read/write activity">Mem BW</span><span>Power</span><span class="temp">Temp</span><span class="procs">Procs</span></div>
+<div id="grid"></div>
+<div id="panel" hidden>
+<div style="overflow:auto"><table><thead><tr><th>GPU</th><th>PID</th><th>Process</th><th>Memory</th><th>Elapsed</th></tr></thead><tbody></tbody></table></div>
+<div id="empty" class="muted"></div></div>
+<script>
+const $=id=>document.getElementById(id)
+let data
+const fmt=(n,u='',digits=0)=>n==null?'—':n.toFixed(digits)+u
+const gib=n=>fmt(n==null?null:n/1024,' GiB',1)
+function level(value,warn,hot){
+  return value>=hot?'hot':value>=warn?'warn':''
+}
+function meter(label,n,value,sub='',cls=''){
+  const width=Math.max(0,Math.min(100,n||0))
+  return `<div class="meter ${label}"><span class="label">${label}</span>
+    <div class="track"><i class="${cls}" style="width:${width}%"></i></div>
+    <span class="value">${value}<span class="sub">${sub}</span></span></div>`
+}
+function updateRow(row,g){
+  const mem=g.total?100*g.used/g.total:0
+  const power=g.limit?100*g.power/g.limit:0
+  const count=data.processes.filter(p=>p.gpu===g.id).length
+  row.className='row'
+  row.title=g.name+' · Fan '+fmt(g.fan,'%')
+  row.innerHTML=`<span class="idx">${Number(g.id)}<span class="name"></span></span>`+
+    meter('GPU',g.util,fmt(g.util,'%'))+
+    meter('mem',mem,gib(g.used).replace(' GiB',''),' / '+gib(g.total),level(mem,85,95))+
+    meter('BW',g.bw,fmt(g.bw,'%'))+
+    meter('power',power,fmt(g.power),' / '+fmt(g.limit,' W'))+
+    `<span class="temp ${level(g.temp,75,85)}">${fmt(g.temp,'°C')}</span>
+    <span class="procs">${data.warning?'—':count||''}</span>`
+  row.querySelector('.name').textContent=g.name
+}
+function processes(){
+  if(!data)return
+  const rows=data.processes
+  document.querySelector('tbody').replaceChildren(...rows.map(p=>{
+    const row=document.createElement('tr')
+    for(const v of [p.gpu,p.pid,p.name,fmt(p.mem,' MiB'),p.elapsed])row.insertCell().textContent=v
+    return row
+  }))
+  $('empty').textContent=data.warning
+  $('panel').hidden=!rows.length&&!data.warning
+}
+function render(){
+  const cards=data.gpus
+  $('meta').textContent=data.time.slice(0,19)+' · '+data.host
+  $('meta').title=data.host+' · '+data.time
+  const models=new Map()
+  for(const g of cards)models.set(g.name,(models.get(g.name)||0)+1)
+  $('model').textContent=Array.from(models,([name,n])=>n+' × '+name).join(' · ')
+  const sum=k=>cards.every(g=>g[k]!=null)?cards.reduce((a,g)=>a+g[k],0):null
+  $('summary').textContent=cards.length?gib(sum('used')).replace(' GiB','')+' / '+gib(sum('total'))+' · '+fmt(sum('power'),' W'):'No GPUs detected'
+  $('grid').replaceChildren(...cards.map(g=>{
+    const row=document.createElement('div')
+    updateRow(row,g)
+    return row
+  }))
+  processes()
+}
+function showError(message){
+  for(const id of ['grid','meta','model','summary'])$(id).replaceChildren()
+  $('panel').hidden=true
+  $('status').textContent=message
+  $('status').style.color='var(--orca-destructive)'
+}
+async function poll(){
+  const start=performance.now()
+  try{
+    const result=await orca.plugin.request('gpu.snapshot',{}, {timeoutMs:18000})
+    if(result.error){
+      showError(result.error)
+      return
+    }
+    data=result
+    render()
+    $('status').textContent=''
+    $('status').style.color=''
+  }catch{
+    showError('GPU worker unavailable. Retrying…')
+  }finally{
+    setTimeout(poll,Math.max(100,1000-(performance.now()-start)))
+  }
+}
+poll()
+</script>
+</html>
