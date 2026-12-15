@@ -23,6 +23,8 @@ Approve workspace read access when upgrading to v0.2.0. The plugin follows the f
 - SSH and paired remote workspaces use a separate OpenSSH connection. The worker looks up the host name with `orca host list --json` on the desktop. For a direct ID such as `ssh:fdu2`, it can also use `fdu2` without the CLI.
 - If the Orca host name differs from your OpenSSH alias or the desktop CLI cannot resolve an ID, add an entry under Settings → Plugins → GPU Monitor → SSH aliases. Use one exact host ID per line, for example `ssh:target-id=fdu2` or `runtime:server-id=me@fdu3`. An unresolved remote never falls back to local GPUs.
 
+If Orca omits the host and project metadata, the panel shows a workspace-specific key. Copy that key into SSH aliases, replacing the example value with your SSH alias, e.g. `workspace:0123456789abcdef=fdu2`. This explicit override applies only to that workspace. The plugin never infers focus from the shell working directory.
+
 Use trusted SSH aliases with noninteractive authentication. Check access from the desktop with `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes fdu2 nvidia-smi`. Configure ports, jump hosts and identity files in your OpenSSH config. No passwords or keys are stored in the plugin.
 
 The GPU host needs Python 3.8+ as python3, NVIDIA drivers with nvidia-smi, and Unix ps. The worker sends monitor.py over stdin. It closes the collector after 20 seconds without requests. The worker runs with your OS account's privileges. Orca settings access is used only for the SSH destination.

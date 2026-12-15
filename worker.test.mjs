@@ -87,11 +87,28 @@ test('Orca CLI raw ids are scoped by target kind, including same-name hosts', as
   await assert.rejects(main.resolveHost('ssh:'+id,'',async()=>null), /SSH aliases/)
 })
 
-test('unlisted workspace can match the active CLI checkout', async () => {
-  const api={call:async method=>method==='workspace.readContext' ?
-    {workspaceId:'repo::/path'} : {workspaces:[]}}
-  const active=async()=>({id:'repo::/path',hostId:'ssh:lab'})
-  assert.equal(await main.workspaceHost(api,active),'ssh:lab')
+test('missing worktree host resolves through the exact project without CLI or cwd', async () => {
+  const row = {id:'repo::/path',projectId:'repo',hostId:null,kind:'worktree'}
+  for (const workspaces of [[row],[]]) {
+    const api={has: name => name==='project.list',call: async name=>({
+      'workspace.readContext':{workspaceId:row.id},
+      'workspace.list':{workspaces},
+      'project.list':{projects:[{id:'other',hostId:'local'},{id:'repo',hostId:'ssh:lab'}]}
+    })[name]}
+    assert.equal(await main.workspaceHost(api),'ssh:lab')
+  }
+})
+
+test('workspace mapping applies only to that focused ID, without CLI access', async () => {
+  const api={call: async name => {
+    assert.equal(name,'workspace.readContext')
+    return {workspaceId:'opaque'}
+  }}
+  const key=main.workspaceAlias('opaque')
+  const aliases=key+'=lab'
+  assert.equal(await main.workspaceHost(api,aliases),key)
+  assert.equal(await main.resolveHost(key,aliases),'lab')
+  assert.notEqual(key,main.workspaceAlias('another'))
 })
 
 test('Windows picks the bundled CLI, never the desktop Orca.exe', () => {
@@ -108,13 +125,24 @@ test('Windows picks the bundled CLI, never the desktop Orca.exe', () => {
 
 test('CLI receives separate arguments without Electron mode and errors stay short', async () => {
   const proc = {platform:'linux',env:{ELECTRON_RUN_AS_NODE:'1'}}
-  await main.desktopQuery(true,proc,async (exe,args,opts)=>{
+  await main.desktopQuery(proc,async (exe,args,opts)=>{
     assert.equal(exe,'orca')
-    assert.deepEqual(args,['worktree','show','--worktree','active','--json'])
+    assert.deepEqual(args,['host','list','--json'])
     assert.equal(opts.env.ELECTRON_RUN_AS_NODE,undefined)
     return {stdout:'{"result":{}}'}
   })
-  await assert.rejects(main.desktopQuery(false,proc,async()=>{
+  await assert.rejects(main.desktopQuery(proc,async()=>{
     throw Object.assign(new Error('sensitive stack trace'),{code:1})
   }),{message:'Orca CLI host list failed (1).'})
+})
+
+test('missing metadata does not resolve by shell directory or leak a private path',async()=>{
+  const id='repo::/private/location'
+  await assert.rejects(focused(id),{message:'Cannot identify host. Set SSH aliases: '+main.workspaceAlias(id)+'=your-alias'})
+})
+
+test('CLI errors keep structured error codes without paths or stacks',async()=>{
+  await assert.rejects(main.desktopQuery({platform:'linux',env:{}},async()=>{
+    throw Object.assign(new Error('private path'),{code:1,stdout:JSON.stringify({error:{code:'selector_not_found'}})})
+  }),{message:'Orca CLI host list failed (selector_not_found).'})
 })

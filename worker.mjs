@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { win32 } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
@@ -88,8 +89,8 @@ export function windowsCLI(proc, exists = existsSync) {
   throw new Error('Orca CLI not found. Check the desktop resources/bin folder.')
 }
 
-export async function desktopQuery(active = false, proc = process, execute = run) {
-  const args = active ? ['worktree','show','--worktree','active','--json'] : ['host','list','--json']
+export async function desktopQuery(proc = process, execute = run) {
+  const args = ['host','list','--json']
   const cli = proc.platform === 'win32' ? windowsCLI(proc) : 'orca'
   const env = {...proc.env}
   delete env.ELECTRON_RUN_AS_NODE
@@ -99,7 +100,9 @@ export async function desktopQuery(active = false, proc = process, execute = run
     if (!response.result) throw new Error()
     return response.result
   } catch (e) {
-    const reason = e.killed ? 'timeout' : e.code || 'invalid response'
+    let code
+    try { code = JSON.parse(e.stdout).error?.code } catch {}
+    const reason = e.killed ? 'timeout' : code || e.code || 'invalid response'
     throw new Error('Orca CLI '+args.slice(0,2).join(' ')+' failed ('+reason+').')
   }
 }
@@ -116,18 +119,20 @@ async function registeredName(id) {
 
 export async function resolveHost(id, aliases, lookup = registeredName) {
   if (id === 'local' || id === null) return ''
-  if (!/^(ssh|runtime):.+/.test(id)) throw new Error('Unsupported workspace host.')
-  const entry = aliases.split(/\r?\n/).find(line => line.split('=')[0].trim() === id)
+  if (!/^(ssh|runtime|workspace):.+/.test(id)) throw new Error('Unsupported workspace host.')
+  const entry = aliasEntry(aliases,id)
   let host
   if (entry !== undefined) {
     host = entry.slice(entry.indexOf('=')+1).trim()
     if (!entry.includes('=') || !host) throw new Error('Invalid SSH alias for '+id)
   } else {
-    try { host = await lookup(id) } catch { /* The desktop CLI may be absent. */ }
+    let failure
+    try { host = await lookup(id) } catch (e) { failure = e.message }
     if (!host && id.startsWith('ssh:')) {
       const suffix = id.slice(4)
       if (!/^(?:[0-9a-f-]{16,}|ssh-\d+-[\w-]+)$/i.test(suffix)) host = suffix
     }
+    if (!host && failure) throw new Error(failure+' Set SSH aliases: '+id+'=your-alias')
   }
   if (!host) throw new Error('Set SSH aliases in GPU Monitor settings: '+id+'=your-alias')
   command(host)
@@ -147,9 +152,19 @@ function normalizedPath(path) {
   return path.replaceAll('\\','/').replace(/\/$/,'').replace(/^[A-Z]:/, d=>d.toLowerCase())
 }
 
-export async function workspaceHost(api, activeLookup) {
+function aliasEntry(aliases, id) {
+  return aliases.split(/\r?\n/).find(line => line.split('=')[0].trim() === id)
+}
+
+export function workspaceAlias(id) {
+  return 'workspace:'+createHash('sha256').update(id).digest('hex').slice(0,16)
+}
+
+export async function workspaceHost(api, aliases = '') {
   const context = await api.call('workspace.readContext', {})
   if (!context?.workspaceId) throw new Error('Select a workspace to monitor.')
+  const alias = workspaceAlias(context.workspaceId)
+  if (aliasEntry(aliases, alias)) return alias
   const raw = context.workspaceId.replace(/^(?:id:)?worktree:/,'')
   const scoped = /^(local|(?:ssh|runtime):[^|]+)\|(.+)$/.exec(raw)
   const key = scoped?.[2] ?? raw
@@ -166,9 +181,20 @@ export async function workspaceHost(api, activeLookup) {
     matches = workspaces.filter(w => w.projectId === project &&
       w.path && normalizedPath(w.path) === path)
   }
-  const hosts = new Set(matches.map(w => w.hostId ?? identityHost(w.id) ??
-    (w.kind === 'folder' && w.hostId === null ? 'local' : undefined)))
+  const rowHost = w => w.hostId ?? identityHost(w.id)
+  const hosts = new Set(matches.map(rowHost))
   if (hosts.size === 1 && !hosts.has(undefined)) return [...hosts][0]
+
+  // A worktree can lack a recorded host even when its project has one.
+  const projectIds = new Set(matches.map(w => w.projectId).filter(Boolean))
+  if (!matches.length && sep > 0) projectIds.add(key.slice(0,sep))
+  if (projectIds.size === 1 && !matches.some(rowHost) && api.has?.('project.list')) {
+    const {projects} = await api.call('project.list', {})
+    const candidates = projects.filter(p => projectIds.has(p.id))
+    if (candidates.length === 1 && candidates[0].hostId) return candidates[0].hostId
+  }
+  if (exact.length === 1 && exact[0].kind === 'folder' &&
+      !exact[0].projectId && exact[0].hostId === null) return 'local'
   // Some builds return a different focus key. A name alone is not proof:
   // verify a focused terminal handle before accepting a candidate.
   const handles = new Set(context.terminals?.map(t => t.id))
@@ -181,16 +207,9 @@ export async function workspaceHost(api, activeLookup) {
       if (host && terminals.some(t => handles.has(t.id))) return host
     }
   }
-  if (activeLookup) {
-    const active = await activeLookup()
-    const host = active?.hostId ?? active?.identity?.executionHostId
-    if (host && (active.id === key || active.identity?.key === key ||
-        active.displayName && active.displayName === context.displayName &&
-        (!context.branch || active.branch?.replace(/^refs\/heads\//,'') === context.branch))) return host
-  }
-  if (matches.length > 1) throw new Error('Multiple hosts match this workspace.')
-  if (truncated) throw new Error('Active workspace missing from the limited workspace list.')
-  throw new Error('Cannot identify host. Check the active workspace in Orca.')
+  const reason = matches.length > 1 ? 'Multiple hosts match' :
+    truncated ? 'Workspace list truncated' : 'Cannot identify host'
+  throw new Error(reason+'. Set SSH aliases: '+alias+'=your-alias')
 }
 
 export default function activate(orca) {
@@ -203,9 +222,9 @@ export default function activate(orca) {
     const version = ++generation
     let stage = 'Workspace lookup'
     try {
-      const id = await workspaceHost(orca.host, async () => (await desktopQuery(true)).worktree)
-      stage = 'Host lookup ('+id+')'
       const aliases = await orca.settings.get('hostAliases') || ''
+      const id = await workspaceHost(orca.host, aliases)
+      stage = 'Host lookup ('+id+')'
       if (version !== generation) return {error:'Workspace changed.'}
       if (cachedHost?.id !== id || cachedHost.aliases !== aliases) {
         session?.close()
