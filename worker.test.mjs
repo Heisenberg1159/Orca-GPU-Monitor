@@ -43,3 +43,35 @@ test('unresolved remote or invalid override never starts a local collector', asy
   await assert.rejects(main.resolveHost('ssh:123','ssh:123=-V'), /Invalid/)
   await assert.rejects(main.resolveHost('wsl:other',''), /Unsupported/)
 })
+
+function focused(workspaceId, workspaces=[]) {
+  return main.workspaceHost({call: async method =>
+    method==='workspace.readContext' ? {workspaceId} : {workspaces}})
+}
+
+test('host-qualified and encoded Orca identities work without a list entry', async () => {
+  assert.equal(await focused('identity:wt2:ssh%3Afdu2:instance'), 'ssh:fdu2')
+  assert.equal(await focused('wt2:runtime%3Aserver:instance'), 'runtime:server')
+  assert.equal(await focused('worktree:ssh:fdu2|repo::/workspace'), 'ssh:fdu2')
+  assert.equal(await focused('identity:wt2:local:instance'), 'local')
+})
+
+test('legacy project paths match only an unambiguous project and path', async () => {
+  const row = {id:'identity:wt2:ssh%3Afdu2:x',projectId:'proj',path:'/home/project'}
+  assert.equal(await focused('proj::/home/project',[row]),'ssh:fdu2')
+  assert.equal(await focused('worktree:proj::C:\\code',[{...row,path:'c:/code',hostId:'local'}]),'local')
+  await assert.rejects(focused('other::/home/project',[row]),/identify/)
+  await assert.rejects(focused('proj::/home/project',[row,{...row,hostId:'local'}]),/Multiple/)
+})
+
+test('same names require a matching terminal handle', async () => {
+  const api = {
+    has: name => name === 'terminal.list',
+    call: async (name, args) => ({
+      'workspace.readContext': {workspaceId:'legacy',displayName:'repo',terminals:[{id:'B'}]},
+      'workspace.list': {workspaces:[{name:'repo',id:'A',hostId:'local'},{name:'repo',id:'B',hostId:'ssh:fdu2'}]},
+      'terminal.list': {terminals:[{id:args.workspaceId}]}
+    })[name]
+  }
+  assert.equal(await main.workspaceHost(api),'ssh:fdu2')
+})

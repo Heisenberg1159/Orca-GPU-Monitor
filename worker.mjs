@@ -92,13 +92,56 @@ export async function resolveHost(id, aliases, lookup = registeredName) {
   return host
 }
 
+// Orca can expose a legacy repo::path in the focus context and an
+// identity:wt2:<encoded host>:<instance> in the workspace list.
+function identityHost(key) {
+  const match = /^(?:identity:)?wt2:([^:]+):[^:]+$/.exec(key)
+  if (!match) return undefined
+  const host = decodeURIComponent(match[1])
+  return /^(local|(?:ssh|runtime):.+)$/.test(host) ? host : undefined
+}
+
+function normalizedPath(path) {
+  return path.replaceAll('\\','/').replace(/\/$/,'').replace(/^[A-Z]:/, d=>d.toLowerCase())
+}
+
 export async function workspaceHost(api) {
   const context = await api.call('workspace.readContext', {})
   if (!context?.workspaceId) throw new Error('Select a workspace to monitor.')
-  const {workspaces} = await api.call('workspace.list', {})
-  const row = workspaces.find(w => w.id === context.workspaceId)
-  if (!row || row.hostId === undefined) throw new Error('Cannot identify the active workspace host.')
-  return row.hostId
+  const raw = context.workspaceId.replace(/^(?:id:)?worktree:/,'')
+  const scoped = /^(local|(?:ssh|runtime):[^|]+)\|(.+)$/.exec(raw)
+  const key = scoped?.[2] ?? raw
+  const explicit = scoped?.[1] ?? identityHost(key)
+  if (explicit) return explicit
+
+  const {workspaces, truncated} = await api.call('workspace.list', {})
+  const exact = workspaces.filter(w => w.id === key || w.id === context.workspaceId)
+  let matches = exact
+  const sep = key.indexOf('::')
+  if (!matches.length && sep > 0) {
+    const project = key.slice(0,sep)
+    const path = normalizedPath(key.slice(sep+2))
+    matches = workspaces.filter(w => w.projectId === project &&
+      w.path && normalizedPath(w.path) === path)
+  }
+  const hosts = new Set(matches.map(w => w.hostId ?? identityHost(w.id) ??
+    (w.kind === 'folder' && w.hostId === null ? 'local' : undefined)))
+  if (hosts.size === 1 && !hosts.has(undefined)) return [...hosts][0]
+  // Some builds return a different focus key. A name alone is not proof:
+  // verify a focused terminal handle before accepting a candidate.
+  const handles = new Set(context.terminals?.map(t => t.id))
+  if (handles.size && api.has?.('terminal.list')) {
+    const candidates = matches.length ? matches : workspaces.filter(w =>
+      w.name === context.displayName && (!w.branch || w.branch === context.branch))
+    for (const row of candidates.slice(0, 5)) {
+      const {terminals} = await api.call('terminal.list', {workspaceId:row.id})
+      const host = row.hostId ?? identityHost(row.id)
+      if (host && terminals.some(t => handles.has(t.id))) return host
+    }
+  }
+  if (matches.length > 1) throw new Error('Multiple hosts match this workspace.')
+  if (truncated) throw new Error('Active workspace missing from the limited workspace list.')
+  throw new Error('Cannot identify host. Check the active workspace in Orca.')
 }
 
 export default function activate(orca) {
