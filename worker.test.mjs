@@ -93,3 +93,28 @@ test('unlisted workspace can match the active CLI checkout', async () => {
   const active=async()=>({id:'repo::/path',hostId:'ssh:lab'})
   assert.equal(await main.workspaceHost(api,active),'ssh:lab')
 })
+
+test('Windows picks the bundled CLI, never the desktop Orca.exe', () => {
+  const dir = 'C:\\Program Files\\Orca'
+  const exe = dir+'\\Orca.exe'
+  const cli = dir+'\\resources\\bin\\orca.exe'
+  const proc = {execPath:exe,env:{}}
+  assert.equal(main.windowsCLI(proc, path=>[exe,cli].includes(path)),cli)
+  assert.throws(()=>main.windowsCLI(proc, path=>path===exe),/not found/)
+  proc.execPath='D:\\Node\\node.exe'
+  proc.env.Path=dir+';'+dir+'\\resources\\bin'
+  assert.equal(main.windowsCLI(proc, path=>[exe,cli].includes(path)),cli)
+})
+
+test('CLI receives separate arguments without Electron mode and errors stay short', async () => {
+  const proc = {platform:'linux',env:{ELECTRON_RUN_AS_NODE:'1'}}
+  await main.desktopQuery(true,proc,async (exe,args,opts)=>{
+    assert.equal(exe,'orca')
+    assert.deepEqual(args,['worktree','show','--worktree','active','--json'])
+    assert.equal(opts.env.ELECTRON_RUN_AS_NODE,undefined)
+    return {stdout:'{"result":{}}'}
+  })
+  await assert.rejects(main.desktopQuery(false,proc,async()=>{
+    throw Object.assign(new Error('sensitive stack trace'),{code:1})
+  }),{message:'Orca CLI host list failed (1).'})
+})

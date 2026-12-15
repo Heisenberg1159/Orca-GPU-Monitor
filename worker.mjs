@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { win32 } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { promisify } from "node:util"
 
@@ -66,15 +67,41 @@ function connect(host) {
   return {host, child, sample, close}
 }
 
-// Windows installations can expose orca.cmd instead of an executable.
-// Only these fixed CLI commands are passed to cmd.exe, never workspace data.
-async function desktopQuery(active = false) {
+// Orca.exe in the desktop working directory is Electron, not the CLI.
+// Resolve the bundled launcher explicitly and never let cmd.exe search cwd.
+export function windowsCLI(proc, exists = existsSync) {
+  const {env, execPath, resourcesPath} = proc
+  const roots = [
+    resourcesPath,
+    win32.join(win32.dirname(execPath), 'resources'),
+    env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, 'Programs', 'orca', 'resources')
+  ]
+  const dirs = roots.filter(Boolean).map(root => win32.join(root, 'bin'))
+  for (const entry of (env.PATH || env.Path || '').split(';')) {
+    const dir = entry.trim().replace(/^"|"$/g, '')
+    if (win32.isAbsolute(dir) && /[\\/]resources[\\/]bin[\\/]?$/i.test(dir)) dirs.push(dir)
+  }
+  for (const dir of new Set(dirs)) {
+    const cli = win32.join(dir, 'orca.exe')
+    if (exists(cli)) return cli
+  }
+  throw new Error('Orca CLI not found. Check the desktop resources/bin folder.')
+}
+
+export async function desktopQuery(active = false, proc = process, execute = run) {
   const args = active ? ['worktree','show','--worktree','active','--json'] : ['host','list','--json']
-  const windows = process.platform === 'win32'
-  const {stdout} = await run(windows ? 'cmd.exe' : 'orca',
-    windows ? ['/d','/s','/c','orca '+args.join(' ')] : args,
-    {timeout:4000, windowsHide:true})
-  return JSON.parse(stdout).result
+  const cli = proc.platform === 'win32' ? windowsCLI(proc) : 'orca'
+  const env = {...proc.env}
+  delete env.ELECTRON_RUN_AS_NODE
+  try {
+    const {stdout} = await execute(cli, args, {timeout:5000, windowsHide:true, env})
+    const response = JSON.parse(stdout)
+    if (!response.result) throw new Error()
+    return response.result
+  } catch (e) {
+    const reason = e.killed ? 'timeout' : e.code || 'invalid response'
+    throw new Error('Orca CLI '+args.slice(0,2).join(' ')+' failed ('+reason+').')
+  }
 }
 
 export function hostName(id, hosts) {
