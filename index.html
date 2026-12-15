@@ -118,10 +118,12 @@ function showError(message){
   $('status').textContent=message
   $('status').style.color='var(--orca-destructive)'
 }
-async function poll(){
+let generation=0, timer, focused
+async function poll(version){
   const start=performance.now()
   try{
-    const result=await orca.plugin.request('gpu.snapshot',{}, {timeoutMs:18000})
+    const result=await orca.plugin.request('gpu.snapshot',{}, {timeoutMs:24000})
+    if(version!==generation)return
     if(result.error){
       showError(result.error)
       return
@@ -131,11 +133,25 @@ async function poll(){
     $('status').textContent=''
     $('status').style.color=''
   }catch{
+    if(version!==generation)return
     showError('GPU worker unavailable. Retrying…')
   }finally{
-    setTimeout(poll,Math.max(100,1000-(performance.now()-start)))
+    if(version===generation)timer=setTimeout(()=>poll(version),Math.max(100,1000-(performance.now()-start)))
   }
 }
-poll()
+function refreshWorkspace(){
+  clearTimeout(timer)
+  showError('')
+  $('status').textContent='Connecting…'
+  $('status').style.color=''
+  poll(++generation)
+}
+orca.on('workspace.changed',({context})=>{
+  const id=context?.workspaceId??null
+  if(focused===id)return
+  focused=id
+  refreshWorkspace()
+})
+refreshWorkspace()
 </script>
 </html>

@@ -15,11 +15,15 @@ orca plugin dev load .
 
 Review the requested access. Run the approval command printed by Orca with its fingerprint, then select GPU Monitor in the right sidebar. Development folders reload edits automatically. Only load a folder you trust. To remove it, run `orca plugin dev unload .`.
 
-## Select the GPU machine
+## Follow the active workspace
 
-- Local by default. The collector runs as the Orca worker's OS user.
-- For remote monitoring set **SSH host** under Settings → Plugins → GPU Monitor to a trusted OpenSSH alias or user@host. Configure ports, jump hosts and keys in the desktop's SSH config. Verify `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes my-alias nvidia-smi` works first. The worker starts a separate SSH session and reuses it. No passwords or keys are stored in the plugin.
-- The setting applies across workspaces. Check the hostname beside the clock. Clear the setting to switch back to local monitoring.
+Approve workspace read access when upgrading to v0.2.0. The plugin follows the focused workspace automatically. It uses the workspace ID and host ID, never a folder name or terminal contents. The previous global SSH host setting is ignored.
+
+- Local workspaces use the desktop machine.
+- SSH and paired remote workspaces use a separate OpenSSH connection. The worker looks up the host name with `orca host list --json` on the desktop. For a direct ID such as `ssh:fdu2`, it can also use `fdu2` without the CLI.
+- If the Orca host name differs from your OpenSSH alias or the desktop CLI cannot resolve an ID, add an entry under Settings → Plugins → GPU Monitor → SSH aliases. Use one exact host ID per line, for example `ssh:target-id=fdu2` or `runtime:server-id=me@fdu3`. An unresolved remote never falls back to local GPUs.
+
+Use trusted SSH aliases with noninteractive authentication. Check access from the desktop with `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes fdu2 nvidia-smi`. Configure ports, jump hosts and identity files in your OpenSSH config. No passwords or keys are stored in the plugin.
 
 The GPU host needs Python 3.8+ as python3, NVIDIA drivers with nvidia-smi, and Unix ps. The worker sends monitor.py over stdin. It closes the collector after 20 seconds without requests. The worker runs with your OS account's privileges. Orca settings access is used only for the SSH destination.
 
