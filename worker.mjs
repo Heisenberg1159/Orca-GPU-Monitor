@@ -66,10 +66,25 @@ function connect(host) {
   return {host, child, sample, close}
 }
 
+// Windows installations can expose orca.cmd instead of an executable.
+// Only these fixed CLI commands are passed to cmd.exe, never workspace data.
+async function desktopQuery(active = false) {
+  const args = active ? ['worktree','show','--worktree','active','--json'] : ['host','list','--json']
+  const windows = process.platform === 'win32'
+  const {stdout} = await run(windows ? 'cmd.exe' : 'orca',
+    windows ? ['/d','/s','/c','orca '+args.join(' ')] : args,
+    {timeout:4000, windowsHide:true})
+  return JSON.parse(stdout).result
+}
+
+export function hostName(id, hosts) {
+  const kind = id.startsWith('ssh:') ? 'ssh' : 'environment'
+  const raw = id.slice(id.indexOf(':')+1)
+  return hosts.find(h => h.kind === kind && (h.id === raw || h.id === id))?.name
+}
+
 async function registeredName(id) {
-  const {stdout} = await run('orca', ['host','list','--json'], {timeout:4000, windowsHide:true})
-  const row = JSON.parse(stdout).result.hosts.find(h => h.id === id)
-  return row?.name
+  return hostName(id, (await desktopQuery()).hosts)
 }
 
 export async function resolveHost(id, aliases, lookup = registeredName) {
@@ -84,7 +99,7 @@ export async function resolveHost(id, aliases, lookup = registeredName) {
     try { host = await lookup(id) } catch { /* The desktop CLI may be absent. */ }
     if (!host && id.startsWith('ssh:')) {
       const suffix = id.slice(4)
-      if (!/^[0-9a-f-]{16,}$/i.test(suffix)) host = suffix
+      if (!/^(?:[0-9a-f-]{16,}|ssh-\d+-[\w-]+)$/i.test(suffix)) host = suffix
     }
   }
   if (!host) throw new Error('Set SSH aliases in GPU Monitor settings: '+id+'=your-alias')
@@ -105,7 +120,7 @@ function normalizedPath(path) {
   return path.replaceAll('\\','/').replace(/\/$/,'').replace(/^[A-Z]:/, d=>d.toLowerCase())
 }
 
-export async function workspaceHost(api) {
+export async function workspaceHost(api, activeLookup) {
   const context = await api.call('workspace.readContext', {})
   if (!context?.workspaceId) throw new Error('Select a workspace to monitor.')
   const raw = context.workspaceId.replace(/^(?:id:)?worktree:/,'')
@@ -139,16 +154,30 @@ export async function workspaceHost(api) {
       if (host && terminals.some(t => handles.has(t.id))) return host
     }
   }
+  if (activeLookup) {
+    const active = await activeLookup()
+    const host = active?.hostId ?? active?.identity?.executionHostId
+    if (host && (active.id === key || active.identity?.key === key ||
+        active.displayName && active.displayName === context.displayName &&
+        (!context.branch || active.branch?.replace(/^refs\/heads\//,'') === context.branch))) return host
+  }
   if (matches.length > 1) throw new Error('Multiple hosts match this workspace.')
   if (truncated) throw new Error('Active workspace missing from the limited workspace list.')
   throw new Error('Cannot identify host. Check the active workspace in Orca.')
 }
 
 export default function activate(orca) {
+  let previous
+  function report(message) {
+    if (previous !== message) orca.log?.(message)
+    previous = message
+  }
   orca.panels.handle('gpu.snapshot', async () => {
     const version = ++generation
+    let stage = 'Workspace lookup'
     try {
-      const id = await workspaceHost(orca.host)
+      const id = await workspaceHost(orca.host, async () => (await desktopQuery(true)).worktree)
+      stage = 'Host lookup ('+id+')'
       const aliases = await orca.settings.get('hostAliases') || ''
       if (version !== generation) return {error:'Workspace changed.'}
       if (cachedHost?.id !== id || cachedHost.aliases !== aliases) {
@@ -157,11 +186,16 @@ export default function activate(orca) {
         if (version !== generation) return {error:'Workspace changed.'}
         cachedHost = {id, aliases, host}
       }
+      stage = 'Collector ('+id+' -> '+(cachedHost.host || 'local')+')'
       session ??= connect(cachedHost.host)
       const result = await session.sample()
+      if (version === generation) report(stage + (result.error ? ': '+result.error : ': connected'))
       return version === generation ? result : {error:'Workspace changed.'}
     } catch (e) {
-      if (version === generation) session?.close()
+      if (version === generation) {
+        session?.close()
+        report(stage+': '+(e.code || e.message))
+      }
       return {error: e.message}
     }
   })

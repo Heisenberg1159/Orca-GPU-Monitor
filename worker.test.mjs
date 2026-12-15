@@ -75,3 +75,21 @@ test('same names require a matching terminal handle', async () => {
   }
   assert.equal(await main.workspaceHost(api),'ssh:fdu2')
 })
+
+test('Orca CLI raw ids are scoped by target kind, including same-name hosts', async () => {
+  const id = 'ssh-1234567890123-abc123'
+  const rows = [{kind:'environment',id:'server',name:'FDU2'},
+    {kind:'ssh',id,name:'FDU2'}, {kind:'environment',id,name:'other'}]
+  assert.equal(main.hostName('ssh:'+id, rows),'FDU2')
+  assert.equal(main.hostName('runtime:'+id, rows),'other')
+  assert.equal(main.hostName('runtime:server', rows),'FDU2')
+  assert.equal(main.hostName('ssh:server', rows),undefined)
+  await assert.rejects(main.resolveHost('ssh:'+id,'',async()=>null), /SSH aliases/)
+})
+
+test('unlisted workspace can match the active CLI checkout', async () => {
+  const api={call:async method=>method==='workspace.readContext' ?
+    {workspaceId:'repo::/path'} : {workspaces:[]}}
+  const active=async()=>({id:'repo::/path',hostId:'ssh:lab'})
+  assert.equal(await main.workspaceHost(api,active),'ssh:lab')
+})
